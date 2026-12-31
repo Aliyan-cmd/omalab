@@ -19,4 +19,4 @@ jobs:
       - name: Runtime files match registry.lock.json
         run: git diff --exit-code
       - name: Model tests
-        run: node --test test/
+        run: npm test

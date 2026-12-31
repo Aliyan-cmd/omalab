@@ -33,6 +33,15 @@ Panel {
   readonly property string stateDir: Quickshell.env("HOME") + "/.local/state/omarchy/sero.library"
   property bool storageReady: false
   readonly property string statePath: stateDir + "/library.json"
+  readonly property string localBooksPath: stateDir + "/local_books.json"
+
+  property var localBooks: []
+  property bool isPdf: false
+  property string activePdfPath: ""
+  property string activePdfTitle: ""
+  property string pendingTxtId: ""
+  property string pendingTxtTitle: ""
+  property string pendingTxtPath: ""
 
   property bool stateLoaded: false
   property bool shelfLoaded: false
@@ -97,10 +106,138 @@ Panel {
         if (parsed && Array.isArray(parsed.books)) {
           root.shelf = parsed;
           root.shelfLoaded = true;
+          root.mergeLocalShelf();
         }
       } catch (e) { root.shelfLoaded = false; }
     }
     onLoadFailed: root.shelfLoaded = false
+  }
+
+  function findLocalBook(id) {
+    for (var i = 0; i < root.localBooks.length; i++) {
+      if (root.localBooks[i].id === id) return root.localBooks[i];
+    }
+    return null;
+  }
+
+  function mergeLocalShelf() {
+    if (!root.shelf || !Array.isArray(root.shelf.books)) return;
+    var baseBooks = root.shelf.books.filter(function(b) { return b.groupId !== "local"; });
+    var baseGroups = (root.shelf.groups || []).filter(function(g) { return g.id !== "local"; });
+    if (root.localBooks.length > 0) {
+      baseGroups.unshift({ id: "local", title: "Local books", match: ["Local books"] });
+      for (var i = 0; i < root.localBooks.length; i++) {
+        var lb = root.localBooks[i];
+        baseBooks.unshift({
+          id: lb.id, book: lb.id, title: lb.title, author: lb.author || "Local file",
+          written: lb.format === "pdf" ? "PDF" : "TXT", pages: lb.parts || 1, parts: lb.parts || 1,
+          group: "Local books", groupId: "local", rank: 1, cover: "",
+          description: lb.path, translator: "", sourceUrl: "",
+          chapterTitles: lb.chapterTitles || [lb.title]
+        });
+      }
+    }
+    root.shelf = { groups: baseGroups, books: baseBooks, recommended: root.shelf.recommended || [] };
+  }
+
+  function saveLocalBooks() {
+    if (!root.storageReady) return;
+    localBooksFile.setText(JSON.stringify(root.localBooks));
+  }
+
+  function parseTxtBook(id, title, rawText) {
+    var normalized = String(rawText || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    var paras = normalized.split(/\n\s*\n/).map(function(p) {
+      return p.replace(/\n+/g, " ").trim();
+    }).filter(function(p) { return p.length > 0; });
+    if (!paras.length) paras = ["(Empty text file)"];
+    var perPart = 40;
+    var chapters = [];
+    var titles = [];
+    for (var i = 0; i < paras.length; i += perPart) {
+      var slice = paras.slice(i, i + perPart);
+      var ch = [];
+      for (var j = 0; j < slice.length; j++) {
+        ch.push([j + 1, j + 1, slice[j], [], []]);
+      }
+      chapters.push(ch);
+      titles.push("Part " + chapters.length);
+    }
+    var chapterTitlesObj = {};
+    chapterTitlesObj[id] = titles;
+    return {
+      id: id, abbrev: "LOCAL", name: title, language: "en",
+      author: "Local file", chapterTitles: chapterTitlesObj,
+      books: [[id, title, title, chapters.length, 1, "local"]],
+      chapters: chapters
+    };
+  }
+
+  function importLocalFile(fileUrl) {
+    var path = decodeURIComponent(String(fileUrl || "").replace(/^file:\/\//, ""));
+    if (!path) return;
+    var parts = path.split("/");
+    var filename = parts[parts.length - 1] || "Untitled";
+    var dot = filename.lastIndexOf(".");
+    var ext = dot >= 0 ? filename.slice(dot + 1).toLowerCase() : "";
+    var title = dot > 0 ? filename.slice(0, dot) : filename;
+    var slug = "local-" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") + "-" + Date.now().toString(36);
+    if (ext === "pdf") {
+      var entry = { id: slug, title: title, author: "Local PDF", format: "pdf", path: path, parts: 1, chapterTitles: [title] };
+      root.localBooks = [entry].concat(root.localBooks);
+      root.saveLocalBooks();
+      root.mergeLocalShelf();
+      root.goTo(slug, 1, 0);
+    } else if (ext === "txt") {
+      root.pendingTxtId = slug;
+      root.pendingTxtTitle = title;
+      root.pendingTxtPath = path;
+      importTxtFile.path = "";
+      importTxtFile.path = path;
+    } else {
+      root.notice = "Unsupported file type (use .txt or .pdf)";
+    }
+  }
+
+  FileView {
+    id: localBooksFile
+    path: root.storageReady ? root.localBooksPath : ""
+    printErrors: false
+    onLoaded: {
+      try {
+        var parsed = JSON.parse(text());
+        if (Array.isArray(parsed)) {
+          root.localBooks = parsed;
+          root.mergeLocalShelf();
+        }
+      } catch (e) {}
+    }
+  }
+
+  FileView {
+    id: importTxtFile
+    path: ""
+    printErrors: false
+    onLoaded: {
+      if (!root.pendingTxtId) return;
+      var txtData = root.parseTxtBook(root.pendingTxtId, root.pendingTxtTitle, text());
+      var titles = txtData.chapterTitles[root.pendingTxtId] || [root.pendingTxtTitle];
+      var entry = {
+        id: root.pendingTxtId, title: root.pendingTxtTitle, author: "Local TXT",
+        format: "txt", path: root.pendingTxtPath, parts: txtData.chapters.length,
+        chapterTitles: titles, txtData: txtData
+      };
+      var id = root.pendingTxtId;
+      root.pendingTxtId = "";
+      root.localBooks = [entry].concat(root.localBooks);
+      root.saveLocalBooks();
+      root.mergeLocalShelf();
+      root.goTo(id, 1, 0);
+    }
+    onLoadFailed: {
+      root.pendingTxtId = "";
+      root.notice = "Could not read text file";
+    }
   }
 
   FileView {
@@ -317,6 +454,32 @@ Panel {
   }
 
   function goTo(bookId, chapterNumber, verseNumber) {
+    var local = root.findLocalBook(bookId);
+    if (local) {
+      root.remember();
+      root.setMode("read");
+      if (local.format === "pdf") {
+        root.isPdf = true;
+        root.activePdfPath = local.path;
+        root.activePdfTitle = local.title;
+        root.book = bookId;
+        root.chapter = chapterNumber || 1;
+        pdfReader.currentPage = Math.max(0, (chapterNumber || 1) - 1);
+        return;
+      }
+      root.isPdf = false;
+      root.translation = local.txtData;
+      root.translationId = bookId;
+      root.book = bookId;
+      root.chapter = chapterNumber || 1;
+      root.selectedVerse = verseNumber || 0;
+      root.loading = false;
+      root.loadError = "";
+      root.pending = null;
+      root.place(bookId, root.chapter, root.selectedVerse, "");
+      return;
+    }
+    root.isPdf = false;
     if (!Model.canonBook(bookId)) return;
     root.remember();
     root.setMode("read");
@@ -392,6 +555,11 @@ Panel {
   }
 
   function turnPage(direction) {
+    if (root.isPdf) {
+      if (direction > 0) pdfReader.nextPage();
+      else pdfReader.prevPage();
+      return;
+    }
     if (!pages.ready) return;
     if (pages.turn(direction)) return;
     root.stepChapter(direction, direction < 0 ? "last" : "");
@@ -1074,6 +1242,7 @@ Panel {
 
             Pages {
               id: pages
+              visible: !root.isPdf
               anchors.fill: parent
               anchors.topMargin: Style.space(root.fullscreen ? 40 : 26)
               anchors.bottomMargin: Style.space(root.fullscreen ? 18 : 8)
@@ -1100,8 +1269,21 @@ Panel {
               onZoomRequested: function(steps) { root.adjustFont(steps); }
             }
 
+            PdfReader {
+              id: pdfReader
+              visible: root.isPdf
+              anchors.fill: parent
+              anchors.topMargin: Style.space(root.fullscreen ? 32 : 16)
+              anchors.bottomMargin: Style.space(root.fullscreen ? 16 : 8)
+              theme: theme
+              source: root.activePdfPath
+              bookTitle: root.activePdfTitle
+              columns: root.fullscreen && width >= root.fontSize * 70 + Style.space(100) ? 2 : 1
+              wheelEnabled: !root.typeOpen
+            }
+
             Text {
-              visible: root.loading || (root.loadError === "" && !pages.ready)
+              visible: !root.isPdf && (root.loading || (root.loadError === "" && !pages.ready))
               anchors.centerIn: parent
               textFormat: Text.PlainText
               text: root.loading ? "Opening book…" : "Choose a book from the library"
@@ -1140,6 +1322,7 @@ Panel {
               bookmarks: root.bookmarkList
               seen: ({})
               onOpened: function(bookId, chapterNumber, verseNumber) { root.goTo(bookId, chapterNumber, verseNumber); }
+              onAddFileRequested: function(fileUrl) { root.importLocalFile(fileUrl); }
               onDismissed: root.setMode("read")
               onFocusGrid: root.focusKeys()
             }
@@ -1157,6 +1340,7 @@ Panel {
               options: root.htmlOptions
               indexProvider: function() { return root.searchIndexFor(root.translation) }
               onOpened: function(bookId, chapterNumber, verseNumber) { root.goTo(bookId, chapterNumber, verseNumber); }
+              onAddFileRequested: function(fileUrl) { root.importLocalFile(fileUrl); }
               onDismissed: root.setMode("read")
             }
           }

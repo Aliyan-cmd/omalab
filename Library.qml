@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Dialogs
 import qs.Commons
 import "Model.js" as Model
 
@@ -35,6 +36,7 @@ Item {
   property string digits: ""
 
   signal opened(string book, int chapter, int verse)
+  signal addFileRequested(string fileUrl)
   signal dismissed()
   signal focusGrid()
 
@@ -323,9 +325,9 @@ Item {
   LibraryField {
     id: field
     theme: library.theme
-    anchors { left: parent.left; right: recentButton.visible ? recentButton.left : parent.right; top: parent.top }
+    anchors { left: parent.left; right: addButton.visible ? addButton.left : (recentButton.visible ? recentButton.left : parent.right); top: parent.top }
     anchors.leftMargin: library.inset
-    anchors.rightMargin: recentButton.visible ? Style.space(12) : library.inset
+    anchors.rightMargin: (addButton.visible || recentButton.visible) ? Style.space(12) : library.inset
     anchors.topMargin: Style.space(library.compact ? 12 : 22)
     placeholderText: library.narrow ? "Title or author" : "Find a book by title or author"
     hint: library.typedReference ? "Enter  ·  " + library.placeLabel(library.typedReference.book, library.typedReference.chapter)
@@ -342,6 +344,24 @@ Item {
         event.accepted = true;
       }
     }
+  }
+
+  Pill {
+    id: addButton
+    visible: library.width >= Style.space(320)
+    anchors.right: recentButton.visible ? recentButton.left : parent.right
+    anchors.rightMargin: recentButton.visible ? Style.space(8) : library.inset
+    anchors.verticalCenter: field.verticalCenter
+    theme: library.theme
+    text: "+ Add book"
+    onClicked: fileDialog.open()
+  }
+
+  FileDialog {
+    id: fileDialog
+    title: "Add local book (.txt or .pdf)"
+    nameFilters: ["Books (*.txt *.pdf)", "Text files (*.txt)", "PDF files (*.pdf)"]
+    onAccepted: library.addFileRequested(String(selectedFile))
   }
 
   Pill {
